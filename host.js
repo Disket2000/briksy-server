@@ -1,0 +1,148 @@
+// Usage: node.exe host.js <map.brk> <port>   (run from the HostServer folder)
+const checkAuth = require('node-hill/dist/src/api/checkAuth')
+const Game = require('node-hill/dist/src/class/Game').default
+const Outfit = require('node-hill/dist/src/class/Outfit').default
+const AssetDownloader = require('node-hill/dist/src/class/AssetDownloader').default
+const nh = require('node-hill')
+const Vector3 = require('node-hill/dist/src/class/Vector3').default
+const Tool = require('node-hill/dist/src/class/Tool').default
+const Brick = require('node-hill/dist/src/class/Brick').default
+const luaScripts = require('./lua')
+
+const SUPABASE_URL = process.env.BRIKSY_URL || 'https://hxfwdrqicsfhfttgzagi.supabase.co'
+const SUPABASE_KEY = 'sb_publishable_iHlQ8e2mu_C-rPXuyU2ZXg_E3xqJNW5'
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+const FACE = /^[a-z0-9_]{1,40}$/
+
+async function isAdmin(key) {
+    try {
+        const res = await fetch(SUPABASE_URL + '/rest/v1/rpc/is_game_admin', {
+            method: 'POST',
+            headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ key }),
+            signal: AbortSignal.timeout(8000)
+        })
+        if (!res.ok) throw new Error('HTTP ' + res.status)
+        return (await res.json()) === true
+    } catch (err) {
+        console.log('Could not check the admin list:', err.message)
+        return false
+    }
+}
+
+async function getProfile(key) {
+    try {
+        const res = await fetch(SUPABASE_URL + '/rest/v1/rpc/get_player', {
+            method: 'POST',
+            headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ key }),
+            signal: AbortSignal.timeout(8000)
+        })
+        if (!res.ok) throw new Error('HTTP ' + res.status)
+        return (await res.json())[0]
+    } catch (err) {
+        console.log('Could not load the player profile:', err.message)
+    }
+}
+
+// Guests (not signed in) always use this avatar
+const GUEST = {
+    head: '#ffffff', torso: '#808080',
+    left_arm: '#000000', right_arm: '#000000',
+    left_leg: '#000000', right_leg: '#000000',
+    face: 'defaultface'
+}
+
+// The client sends the secret game key; it is turned into the account name and avatar
+const profiles = new Map()
+const admins = new Set()
+const keys = new Map() // used to tell friends who is playing
+const original = checkAuth.default
+checkAuth.default = async (socket, reader) => {
+    const key = reader.readStringNT()
+    reader.readOffset = 1
+    const user = await original(socket, reader)
+    if (typeof user !== 'object' || !UUID.test(key)) return user
+    const profile = await getProfile(key)
+    if (!profile) return user
+    user.userId = parseInt(key.slice(0, 7), 16) + 100000
+    user.username = profile.username
+    profiles.set(user.userId, profile)
+    keys.set(user.userId, key)
+    if (await isAdmin(key)) admins.add(user.userId)
+    else admins.delete(user.userId)
+    return user
+}
+
+// Tells the website how many players are in this server
+const { BRIKSY_SERVER, BRIKSY_KEY } = process.env
+if (UUID.test(BRIKSY_SERVER) && UUID.test(BRIKSY_KEY)) {
+    const report = () => fetch(SUPABASE_URL + '/rest/v1/rpc/set_player_count', {
+        method: 'POST',
+        headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ server_id: BRIKSY_SERVER, key: BRIKSY_KEY, player_count: Game.players.length }),
+        signal: AbortSignal.timeout(8000)
+    }).catch((err) => console.log('Could not report the player count:', err.message))
+    const reportPlayers = () => fetch(SUPABASE_URL + '/rest/v1/rpc/set_server_players', {
+        method: 'POST',
+        headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ server_id: BRIKSY_SERVER, key: BRIKSY_KEY, player_keys: Game.players.map((p) => keys.get(p.userId)).filter(Boolean) }),
+        signal: AbortSignal.timeout(8000)
+    }).catch((err) => console.log('Could not report who is playing:', err.message))
+    setInterval(reportPlayers, 20000)
+    Game.on('playerJoin', () => setTimeout(reportPlayers, 500))
+    Game.on('playerLeave', () => setTimeout(reportPlayers, 500))
+    setInterval(report, 20000)
+    Game.on('playerJoin', () => setTimeout(report, 500))
+    Game.on('playerLeave', () => setTimeout(report, 500))
+    setTimeout(report, 2000)
+}
+
+Game.MOTD = '[#14d8ff][NOTICE]: Welcome to Briksy!'
+
+Game.on('playerJoin', (p) => {
+    p.loadAvatar = false
+    p.isAdmin = admins.has(p.userId)
+    const c = profiles.get(p.userId) || GUEST // no account: everyone gets the same look
+    const outfit = new Outfit()
+    outfit
+        .head(c.head).torso(c.torso)
+        .leftArm(c.left_arm).rightArm(c.right_arm)
+        .leftLeg(c.left_leg).rightLeg(c.right_leg)
+    // Faces are files that every client already has, so no download is needed
+    let face = c.face && FACE.test(c.face) ? c.face : 'briksy_classic'
+    if (face === 'dafaultface') face = 'defaultface' // old typo saved in some profiles
+    AssetDownloader.cache[face] = { texture: face }
+    outfit.face(face)
+    p.assets.face = face
+    Object.assign(p.colors, outfit.colors)
+    p.once('initialSpawn', () => p.setOutfit(outfit).catch(console.error))
+})
+
+const [map = 'example.brk', port = '42480'] = process.argv.slice(2)
+
+require('./admin')(Game, Vector3)
+
+// The map's Lua script starts once the bricks are loaded
+Game.once('scriptsLoaded', () => {
+    try {
+        const source = luaScripts.readScript('./maps/' + map)
+        if (source) luaScripts.start(source, Game, Vector3, Tool, Brick)
+    } catch (err) {
+        console.log('Could not run the map script:', err.message)
+    }
+})
+
+nh.startServer({
+    hostKey: '',
+    gameId: 478,
+    port: Number(port),
+    ip: '0.0.0.0',
+    local: true,
+    cli: false,
+    mapDirectory: './maps/',
+    map,
+    scripts: './user_scripts',
+    disabledCoreScripts: ['admin.js'], // local mode would make EVERY player an admin
+    modules: []
+})
