@@ -92,10 +92,36 @@ if (UUID.test(BRIKSY_SERVER) && UUID.test(BRIKSY_KEY)) {
     setInterval(reportPlayers, 20000)
     Game.on('playerJoin', () => setTimeout(reportPlayers, 500))
     Game.on('playerLeave', () => setTimeout(reportPlayers, 500))
+
+    // Sent again now and then, in case the server was not listed yet
+    const fingerprint = require('./integrity')()
+    // Prints the result of the check, so a server shown as UNVERIFIED can be fixed
+    let lastResult = ''
+    const say = (result) => {
+        if (result !== lastResult) console.log('[Server check] ' + result)
+        lastResult = result
+    }
+    const reportBuild = () => fetch(SUPABASE_URL + '/rest/v1/rpc/set_server_build', {
+        method: 'POST',
+        headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ server_id: BRIKSY_SERVER, key: BRIKSY_KEY, fingerprint }),
+        signal: AbortSignal.timeout(8000)
+    }).then(async (res) => {
+        const answer = (await res.text()).trim()
+        if (!res.ok) say(`FAILED: Supabase answered ${res.status} ${answer}`)
+        else if (answer !== 'true') say('FAILED: this server is not in the list under your account')
+        else say('OK: sent to the website')
+    }).catch((err) => say('FAILED: ' + err.message))
+    reportBuild()
+    setInterval(reportBuild, 30000)
     setInterval(report, 20000)
     Game.on('playerJoin', () => setTimeout(report, 500))
     Game.on('playerLeave', () => setTimeout(report, 500))
     setTimeout(report, 2000)
+}
+
+if (!UUID.test(BRIKSY_SERVER) || !UUID.test(BRIKSY_KEY)) {
+    console.log('[Server check] Not linked to a website listing, so nothing is reported.')
 }
 
 Game.MOTD = '[#14d8ff][NOTICE]: Welcome to Briksy!'
