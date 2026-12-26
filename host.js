@@ -7,6 +7,7 @@ const nh = require('node-hill')
 const Vector3 = require('node-hill/dist/src/class/Vector3').default
 const Tool = require('node-hill/dist/src/class/Tool').default
 const Brick = require('node-hill/dist/src/class/Brick').default
+const PacketBuilder = require('node-hill/dist/src/net/PacketBuilder').default
 const luaScripts = require('./lua')
 
 const SUPABASE_URL = process.env.BRIKSY_URL || 'https://hxfwdrqicsfhfttgzagi.supabase.co'
@@ -45,6 +46,32 @@ async function getProfile(key) {
     }
 }
 
+async function getTShirt(key) {
+    try {
+        const res = await fetch(SUPABASE_URL + '/rest/v1/rpc/get_tshirt', {
+            method: 'POST',
+            headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ key }),
+            signal: AbortSignal.timeout(8000)
+        })
+        if (!res.ok) throw new Error('HTTP ' + res.status)
+        const id = await res.json()
+        return UUID.test(id) ? 'ts_' + id.replace(/-/g, '') : null
+    } catch (err) {
+        console.log('Could not load the T-shirt:', err.message)
+        return null
+    }
+}
+
+// This game client reads T-shirts from packet "T" (node-hill's outfit.tshirt uses another one)
+const tshirts = new Map()
+function sendTShirt(player, socket) {
+    const packet = new PacketBuilder('Figure').write('uint32', player.netId)
+    packet.idString += 'T'
+    packet.write('string', tshirts.get(player.userId))
+    return socket ? packet.send(socket) : packet.broadcast()
+}
+
 // Guests (not signed in) always use this avatar
 const GUEST = {
     head: '#ffffff', torso: '#808080',
@@ -69,6 +96,9 @@ checkAuth.default = async (socket, reader) => {
     user.username = profile.username
     profiles.set(user.userId, profile)
     keys.set(user.userId, key)
+    const shirt = await getTShirt(key)
+    if (shirt) tshirts.set(user.userId, shirt)
+    else tshirts.delete(user.userId)
     if (await isAdmin(key)) admins.add(user.userId)
     else admins.delete(user.userId)
     return user
@@ -159,6 +189,14 @@ Game.on('playerJoin', (p) => {
     p.assets.face = face
     Object.assign(p.colors, outfit.colors)
     p.once('initialSpawn', () => p.setOutfit(outfit).catch(console.error))
+    // Sent once the figures exist on every screen: the newcomer's shirt to all, the others' to the newcomer
+    p.once('initialSpawn', () => setTimeout(() => {
+        if (!Game.players.includes(p)) return
+        if (tshirts.has(p.userId)) Promise.resolve(sendTShirt(p)).catch(console.error)
+        for (const other of Game.players) {
+            if (other !== p && tshirts.has(other.userId)) Promise.resolve(sendTShirt(other, p.socket)).catch(console.error)
+        }
+    }, 1500))
 })
 
 const [map = 'example.brk', port = '42480'] = process.argv.slice(2)
