@@ -74,14 +74,30 @@ checkAuth.default = async (socket, reader) => {
     return user
 }
 
-// Tells the website how many players are in this server
-const { BRIKSY_SERVER, BRIKSY_KEY } = process.env
+// A dedicated server has no website tab keeping it listed: dedicated.key (downloaded
+// from the website) tells it which listing is its own. Never share that file.
+function listing() {
+    if (process.env.BRIKSY_SERVER && process.env.BRIKSY_KEY) return process.env
+    try {
+        const saved = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'dedicated.key'), 'utf8'))
+        console.log('[Listing] Using dedicated.key')
+        return { BRIKSY_SERVER: saved.server, BRIKSY_KEY: saved.key }
+    } catch (err) {
+        if (err.code !== 'ENOENT') console.log('[Listing] dedicated.key could not be read:', err.message)
+        return {}
+    }
+}
+
+// Tells the website how many players are in this server, which also keeps it listed
+const { BRIKSY_SERVER, BRIKSY_KEY } = listing()
 if (UUID.test(BRIKSY_SERVER) && UUID.test(BRIKSY_KEY)) {
     const report = () => fetch(SUPABASE_URL + '/rest/v1/rpc/set_player_count', {
         method: 'POST',
         headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
         body: JSON.stringify({ server_id: BRIKSY_SERVER, key: BRIKSY_KEY, player_count: Game.players.length }),
         signal: AbortSignal.timeout(8000)
+    }).then(async (res) => {
+        if (res.ok && (await res.text()).trim() === 'false') console.log('[Listing] This server is no longer in the website list. Host it again from the website.')
     }).catch((err) => console.log('Could not report the player count:', err.message))
     const reportPlayers = () => fetch(SUPABASE_URL + '/rest/v1/rpc/set_server_players', {
         method: 'POST',
