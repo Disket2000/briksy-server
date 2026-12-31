@@ -184,6 +184,7 @@ Game.on('playerJoin', (p) => {
     // Faces are files that every client already has, so no download is needed
     let face = c.face && FACE.test(c.face) ? c.face : 'briksy_classic'
     if (face === 'dafaultface') face = 'defaultface' // old typo saved in some profiles
+    console.log(`[Avatar] ${p.username}: face "${face}" (${profiles.has(p.userId) ? 'saved in account: ' + JSON.stringify(c.face) : 'no account, guest look'})`)
     AssetDownloader.cache[face] = { texture: face }
     outfit.face(face)
     p.assets.face = face
@@ -202,12 +203,13 @@ Game.on('playerJoin', (p) => {
 const [map = 'example.brk', port = '42480'] = process.argv.slice(2)
 
 require('./admin')(Game, Vector3)
+const sync = require('./sync')(Game, Vector3, './maps/' + map)
 
 // The map's Lua script starts once the bricks are loaded
 Game.once('scriptsLoaded', () => {
     try {
         const source = luaScripts.readScript('./maps/' + map)
-        if (source) luaScripts.start(source, Game, Vector3, Tool, Brick)
+        if (source) luaScripts.start(source, Game, Vector3, Tool, Brick, sync)
     } catch (err) {
         console.log('Could not run the map script:', err.message)
     }

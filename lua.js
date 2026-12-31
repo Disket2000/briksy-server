@@ -107,6 +107,22 @@ function Brick:setCollision(v) host("brick", self.id, "collision", v and true or
 function Brick:destroy() host("brick", self.id, "destroy") end
 function Brick:setLight(color, range) host("brick", self.id, "light", color, range or 5) end
 function Brick:setRotation(degrees) host("brick", self.id, "rotation", degrees) end
+function Brick:unanchor() host("brick", self.id, "unanchor") end
+function Brick:anchor() host("brick", self.id, "anchor") end
+function Brick:push(x, y, z) host("brick", self.id, "push", x, y, z) end
+function Brick:weld(other) host("brick", self.id, "weld", other.id) end
+function Brick:unweld() host("brick", self.id, "unweld") end
+function Brick:spin(degreesPerSecond) host("brick", self.id, "spin", degreesPerSecond or 90) end
+function Brick:piston(x, y, z, seconds) host("brick", self.id, "piston", x, y, z, seconds or 2) end
+function Brick:stopMotor() host("brick", self.id, "stopMotor") end
+function weldAll(name) host("weldAll", tostring(name)) end
+function setGravity(value) host("gravity", value) end
+function resetPhysics() host("resetPhysics") end
+function explode(x, y, z, radius, power, damage, breakMap)
+  host("explode", x, y, z, radius or 10, power or 30, damage or 0, breakMap ~= false)
+end
+function setClockTime(hours) host("clock", hours) end
+function getClockTime() return host("getClock") end
 local function listen(kind, self, fn)
   local list = handlers[kind][self.id]
   if not list then
@@ -327,7 +343,7 @@ function createRuntime(source, api, log = console.log) {
 }
 
 // Connects the Lua API to the running node-hill game
-function start(source, Game, Vector3, Tool, Brick) {
+function start(source, Game, Vector3, Tool, Brick, sync) {
     const bricks = () => Game.world.bricks
     const ids = new Map() // stable ids, so destroying a brick does not shift the others
     const byId = []
@@ -388,6 +404,21 @@ function start(source, Game, Vector3, Tool, Brick) {
             if (timers >= 500) throw new Error('too many timers')
             timers++
             return void setTimeout(() => { timers--; runtime.call('resume', a) }, Math.max(50, Math.min(b, 3600) * 1000))
+        }
+        if (name === 'clock') return void sync.setClock(num(a))
+        if (name === 'getClock') return sync.clock
+        if (name === 'gravity') return void sync.gravity(between(a, 0, 500))
+        if (name === 'resetPhysics') return void sync.reset()
+        if (name === 'weldAll') return void sync.weld(bricks().filter((x) => x.name === a))
+        if (name === 'explode') {
+            const x = num(a), y = num(b), z = num(c), radius = between(d, 0.5, 100), power = between(e, 0, 200), damage = between(f, 0, 1000000)
+            sync.explode(x, y, z, radius, power, g !== false)
+            if (damage > 0) {
+                for (const p of Game.players) {
+                    if (p.alive && Math.hypot(p.position.x - x, p.position.y - y, p.position.z + 2.5 - z) <= radius) done(p.setHealth(p.health - damage))
+                }
+            }
+            return
         }
         if (name === 'createTeam') {
             const existing = Game.world.teams.find((t) => t.name === a)
@@ -455,12 +486,20 @@ function start(source, Game, Vector3, Tool, Brick) {
         if (name === 'brick') {
             const brick = byId[a]
             if (brick.destroyed) return
-            if (b === 'move') brick.setPosition(new Vector3(num(c), num(d), num(e)))
+            if (b === 'unanchor') sync.unanchor(brick)
+            else if (b === 'anchor') sync.anchor(brick)
+            else if (b === 'push') sync.push(brick, between(c, -200, 200), between(d, -200, 200), between(e, -200, 200))
+            else if (b === 'weld') { if (byId[c] && !byId[c].destroyed) sync.weld([brick, byId[c]]) }
+            else if (b === 'unweld') sync.unweld(brick)
+            else if (b === 'spin') sync.spin(brick, between(c, -1440, 1440))
+            else if (b === 'piston') sync.piston(brick, between(c, -500, 500), between(d, -500, 500), between(e, -500, 500), between(f, 0.1, 600))
+            else if (b === 'stopMotor') sync.stopMotor(brick)
+            else if (b === 'move') { sync.forget(brick); brick.setPosition(new Vector3(num(c), num(d), num(e))) }
             else if (b === 'resize') brick.setScale(new Vector3(num(c), num(d), num(e)))
             else if (b === 'color' && /^#[0-9a-fA-F]{6}$/.test(c)) brick.setColor(c)
             else if (b === 'visibility') brick.setVisibility(num(c))
             else if (b === 'collision') brick.setCollision(c)
-            else if (b === 'destroy') brick.destroy()
+            else if (b === 'destroy') { sync.forget(brick); brick.destroy() }
             else if (b === 'light') {
                 hex(c)
                 brick.lightEnabled = true
